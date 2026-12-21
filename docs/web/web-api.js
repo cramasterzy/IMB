@@ -45,6 +45,17 @@
     database.close();
   }
 
+  async function loadPreview(key) {
+    const database = await openDatabase();
+    try {
+      return await new Promise((resolve, reject) => {
+        const request = database.transaction('media').objectStore('media').get(key);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+    } finally { database.close(); }
+  }
+
   async function restoreMappedFiles(data) {
     const keys = [...new Set((data.items || []).map((item) => item.path).filter((path) => String(path || '').startsWith('browser-file-')))];
     if (!keys.length) return;
@@ -66,9 +77,83 @@
 
   function mappedPath(file) {
     const extension = (file.name.match(/\.[^.]+$/) || [''])[0];
-    const key = `browser-file-${Date.now()}-${sequence++}${extension}`;
+    const key = `browser-file-${crypto.randomUUID()}${extension}`;
     mappedFiles.set(key, { file, url: URL.createObjectURL(file) });
     return key;
+  }
+
+  // Leave the original File intact for saving. Playback and sharing use a
+  // browser-compatible preview only when the native decoder cannot draw a frame.
+  let videoQueue = Promise.resolve();
+
+  function canDecodeVideo(url) {
+    return new Promise(resolve => {
+      const video = document.createElement('video');
+      const finish = ok => {
+        clearTimeout(timer);
+        video.onloadeddata = video.onerror = null;
+        video.removeAttribute('src');
+        video.load();
+        resolve(ok);
+      };
+      const timer = setTimeout(() => finish(false), 5000);
+      video.muted = true;
+      video.onloadeddata = () => finish(video.videoWidth > 0 && video.videoHeight > 0);
+      video.onerror = () => finish(false);
+      video.src = url;
+    });
+  }
+
+  async function convertMov(file) {
+    const core = window.IMB_VIDEO_CORE;
+    if (!core) throw new Error('缺少本地 MOV 解码器');
+    const status = document.createElement('div');
+    status.setAttribute('role', 'status');
+    status.style.cssText = 'position:fixed;bottom:62px;left:50%;transform:translateX(-50%);background:#202226;color:#fff;border-radius:8px;padding:9px 15px;font-size:12px;z-index:5000;pointer-events:none';
+    status.textContent = '正在本地转换 MOV…';
+    document.body.append(status);
+    const url = URL.createObjectURL(new Blob([core.worker], { type: 'text/javascript' }));
+    let worker;
+    try {
+      worker = new Worker(url);
+      const compressed = new Uint8Array(await base64Blob(core.wasm).arrayBuffer());
+      const wasm = window.fflate.gunzipSync(compressed);
+      return await new Promise((resolve, reject) => {
+        worker.onerror = event => reject(new Error(event.message || '解码器初始化失败'));
+        worker.onmessage = ({ data }) => {
+          if (data.error) reject(new Error(data.error));
+          else if (data.bytes) resolve(new Blob([data.bytes], { type: 'video/mp4' }));
+          else status.textContent = `正在本地转换 MOV · ${data.percent}%`;
+        };
+        worker.postMessage({ file, wasm }, [wasm.buffer]);
+      });
+    } finally {
+      worker?.terminate();
+      URL.revokeObjectURL(url);
+      status.remove();
+    }
+  }
+
+  function prepareVideo(path) {
+    const entry = mappedFiles.get(path);
+    if (!entry || !/\.mov$/i.test(path)) return Promise.resolve(path);
+    if (entry.playback) return entry.playback;
+    entry.playback = videoQueue.then(async () => {
+      if (await canDecodeVideo(entry.url)) return path;
+      const key = path + '.playback.mp4';
+      const saved = await loadPreview(key).catch(() => null);
+      const preview = saved || await convertMov(entry.file);
+      const url = URL.createObjectURL(preview);
+      if (!await canDecodeVideo(url)) {
+        URL.revokeObjectURL(url);
+        throw new Error('浏览器无法播放转换后的视频');
+      }
+      mappedFiles.set(key, { file: preview, url });
+      if (!saved) await storeMappedFile(key, preview).catch(() => {});
+      return key;
+    });
+    videoQueue = entry.playback.catch(() => {});
+    return entry.playback;
   }
 
   function clipboardExtension(mime) {
@@ -198,6 +283,12 @@
       menu.className = 'web-context-menu';
       const count = payload?.selectedCount || 1;
       const finish = (action) => { menu.remove(); resolve(action); };
+      if (payload?.canResetSize !== false) {
+        const reset = document.createElement('button');
+        reset.textContent = '恢复默认尺寸和比例';
+        reset.addEventListener('click', (event) => { event.stopPropagation(); finish('reset-size'); });
+        menu.append(reset);
+      }
       for (const [action, label] of [['copy', `复制${count > 1 ? ` ${count} 个素材` : '素材'}`], ['save', `保存${count > 1 ? ` ${count} 个素材` : '素材'}到…`], ['export-image', '合并导出为图片…']]) {
         const button = document.createElement('button');
         button.textContent = label;
@@ -233,12 +324,14 @@
         const folder = mode === 'editable' ? 'embedded' : 'media';
         target = `${folder}/${String(assetPaths.size + 1).padStart(4, '0')}${extensionFor(item)}`;
         try {
-          const response = await fetch(fileURL(item.path));
+          const source = item.type === 'video' ? await prepareVideo(item.path) : item.path;
+          if (source !== item.path) target = target.replace(/\.[^.]+$/, '.mp4');
+          const response = await fetch(fileURL(source));
           if (!response.ok) throw new Error('素材读取失败');
           const blob = await response.blob();
           if (mode === 'editable') {
             const scriptPath = `${target}.js`;
-            const script = `window.IMB_EMBEDDED_MEDIA[${JSON.stringify(target)}]={name:${JSON.stringify(item.name || basename(target))},mime:${JSON.stringify(blob.type || 'application/octet-stream')},base64:${JSON.stringify(await blobBase64(blob))}};`;
+            const script = `window.IMB_EMBEDDED_MEDIA[${JSON.stringify(target)}]={name:${JSON.stringify(source === item.path ? item.name || basename(target) : basename(target))},mime:${JSON.stringify(blob.type || 'application/octet-stream')},base64:${JSON.stringify(await blobBase64(blob))}};`;
             files[scriptPath] = encode(script);
             embeddedScripts.push(scriptPath);
           } else {
@@ -250,7 +343,9 @@
           continue;
         }
       }
-      sharedItems.push({ ...item, path: target });
+      const name = item.type === 'video' && target.endsWith('.mp4') && /\.mov$/i.test(item.name)
+        ? item.name.replace(/\.mov$/i, '.mp4') : item.name;
+      sharedItems.push({ ...item, name, path: target });
     }
 
     const boardData = {
@@ -265,6 +360,7 @@
       files['styles.css'] = encode(templates.stylesCss);
       files['app.js'] = encode(templates.appJs);
       files['web-api.js'] = encode(templates.webApiJs);
+      files['web-video.js'] = encode(`window.IMB_VIDEO_CORE=${JSON.stringify(window.IMB_VIDEO_CORE)};`);
       files['fflate.js'] = encode(templates.fflateJs);
       files['fflate-LICENSE.txt'] = encode(templates.fflateLicense);
       files['viewer.html'] = encode(templates.viewerHtml);
@@ -293,6 +389,7 @@
   window.boardAPI = {
     nativePasteEvents: true,
     filePath: mappedPath,
+    prepareVideo,
     fileURL,
     basename,
     cacheMedia: async ({ paths }) => {

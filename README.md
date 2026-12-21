@@ -14,9 +14,9 @@
 
 ![IMB — Infinite Media Board for video, GIF, images and text](docs/images/board-overview.png)
 
-IMB（Infinite Media Board）是一款免费开源的无限画布、无限画板与视觉参考软件，也是一款面向动态素材工作流的 PureRef alternative。它让图片、GIF、视频和文字在同一空间中实时共存，并加入视频声音悬停、逐帧查看、同步播放、多选排版、Figma 风格吸附和跨平台网页分享。
+IMB（Infinite Media Board）是一款免费的无限画布、无限画板与视觉参考软件，也是一款面向动态素材工作流的 PureRef alternative。它让图片、GIF、视频和文字在同一空间中实时共存，并加入视频声音悬停、逐帧查看、同步播放、多选排版、Figma 风格吸附和跨平台网页分享。
 
-IMB (Infinite Media Board) is a free, open-source visual reference workspace with an unlimited canvas — a PureRef alternative designed for motion work. Images, GIFs, videos, and text live together in real time, with hover audio, frame stepping, synchronized playback, multi-item layout, Figma-style snapping, and cross-platform web sharing.
+IMB (Infinite Media Board) is a free visual reference workspace with an unlimited canvas — a PureRef alternative designed for motion work. Images, GIFs, videos, and text live together in real time, with hover audio, frame stepping, synchronized playback, multi-item layout, Figma-style snapping, and cross-platform web sharing.
 
 ## 为什么选择 IMB？/ Why IMB?
 
@@ -24,7 +24,7 @@ IMB (Infinite Media Board) is a free, open-source visual reference workspace wit
 
 If your references are mainly still images, PureRef remains a mature and powerful choice. IMB focuses on a different gap: motion references, synchronized video review, audio-on-hover, frame stepping, and browser-based sharing for people who do not have the desktop app.
 
-| 能力 / Capability | PureRef 2.x | IMB 0.19 |
+| 能力 / Capability | PureRef 2.x | IMB 0.20.0 |
 | --- | --- | --- |
 | 无限图片参考画布 / Infinite image canvas | ✓ | ✓ |
 | 动态 GIF / Animated GIF | ✓ | ✓ |
@@ -38,6 +38,12 @@ If your references are mainly still images, PureRef remains a mature and powerfu
 | 桌面平台 / Desktop platforms | Windows / macOS / Linux | Windows 安装版与便携版 / Windows installer & portable |
 
 PureRef 对比信息依据其[官方功能手册](https://www.pureref.com/handbook/features/)与[官方格式支持说明](https://www.pureref.com/support.php)。PureRef 是其权利人的商标，IMB 与 PureRef 官方无关联。
+
+## [v0.20.0 更新 / What’s new](docs/RELEASE_NOTES_v0.20.0.md)
+
+框选多个视频，按空格一起暂停，用左右方向键逐帧对比。按 `Ctrl + 空格` 或 `Home` 回到开头，已暂停的视频会停在首帧。Windows 和网页版均支持在本机转换 ProRes MOV。
+
+Select videos and press Space to pause them together. Use the arrow keys to compare frames. Press `Ctrl + Space` or `Home` to rewind without resuming paused clips. Both Windows and web editions support local ProRes MOV conversion.
 
 ## 主要功能 / Highlights
 
@@ -83,10 +89,14 @@ npm install
 npm start
 ```
 
-构建 Windows 安装包 / Build the Windows installer:
+构建 Windows 版前，将带有 libx264 和 AAC 支持的 Windows x64 FFmpeg 放在 `build/video-tools/ffmpeg.exe`，并附带其许可与构建说明。开发模式通过 PATH 调用 FFmpeg。
+
+For Windows builds, place an x64 FFmpeg binary with libx264 and AAC support at `build/video-tools/ffmpeg.exe` alongside its license and build information. Development mode uses FFmpeg from PATH.
 
 ```powershell
+npm run build:web
 npm run dist
+npm run package:deliverables
 ```
 
 ## 文档 / Documentation
@@ -96,6 +106,8 @@ npm run dist
 - [发布与版本策略](RELEASE_POLICY.md)
 
 ## 许可 / License
+
+MOV 转换组件 / MOV conversion components · [FFmpeg for Windows](https://github.com/FFmpeg/FFmpeg/commit/946fcce07b) · [ffmpeg.wasm](https://github.com/ffmpegwasm/ffmpeg.wasm) · [GNU GPL](web/FFmpeg-GPL.txt)
 
 本项目目前未采用开源许可证，保留所有权利。详见 [LICENSE](LICENSE)。
 

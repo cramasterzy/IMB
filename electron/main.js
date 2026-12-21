@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ClipboardItem, clipboard, dialog, ipcMain, Menu, Tray } = require('electron');
+const { app, BrowserWindow, ClipboardItem, clipboard, dialog, globalShortcut, ipcMain, Menu, Tray } = require('electron');
 const { createWriteStream, rmSync } = require('node:fs');
 const { copyFile, mkdir, open: openFile, readFile, rename, rm, stat, writeFile } = require('node:fs/promises');
 const { execFile } = require('node:child_process');
@@ -8,6 +8,7 @@ const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { DatabaseSync } = require('node:sqlite');
 const archiver = require('archiver');
+const { prepareMov } = require('./video-compat');
 const execFileAsync = promisify(execFile);
 
 const BOARD_ITEM_CLIPBOARD_TYPE = 'web application/x-infinite-media-board-item';
@@ -24,6 +25,11 @@ let exitRequestPending = false;
 let pendingBoardPath = process.argv.find((argument) => path.extname(argument).toLowerCase() === '.imb') || null;
 const testHiddenMode = process.argv.includes('--test-hidden');
 const hasSingleInstanceLock = testHiddenMode || app.requestSingleInstanceLock();
+
+function compatibilityVideo(source) {
+  const ffmpeg = app.isPackaged ? path.join(process.resourcesPath, 'video-tools', 'ffmpeg.exe') : 'ffmpeg';
+  return prepareMov(source, ffmpeg);
+}
 
 function traySessionPath() {
   return path.join(app.getPath('temp'), 'InfiniteMediaBoard-tray-session.json');
@@ -323,7 +329,7 @@ function requestExit() {
 
 function createTray() {
   if (tray) return;
-  tray = new Tray(path.join(__dirname, 'tray.ico'));
+  tray = new Tray(path.join(__dirname, '..', 'build', 'icon.png'));
   tray.setToolTip('IMB — Infinite Media Board');
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: '显示画板', click: showMainWindow },
@@ -331,6 +337,42 @@ function createTray() {
     { label: '退出', click: requestExit }
   ]));
   tray.on('double-click', showMainWindow);
+}
+
+// Windows IMEs can consume Ctrl+Space before Chromium delivers a DOM keydown.
+// Reserve it only while the canvas has focus. Never change the system IME settings.
+function bindPlaybackShortcut(win) {
+  let editing = false;
+  let registered = false;
+  let lastRestart = -Infinity;
+  const accelerator = 'Control+Space';
+  function restart() {
+    if (editing || win.isDestroyed()) return;
+    const now = performance.now();
+    if (now - lastRestart < 120) return;
+    lastRestart = now;
+    win.webContents.send('playback:restart');
+  }
+  function release() {
+    if (registered) globalShortcut.unregister(accelerator);
+    registered = false;
+  }
+  function update() {
+    if (process.platform !== 'win32' || !win.isFocused() || editing) return release();
+    if (!registered) registered = globalShortcut.register(accelerator, () => {
+      if (win.isFocused()) restart();
+    });
+  }
+  win.on('focus', update);
+  win.on('blur', release);
+  win.on('hide', release);
+  win.once('closed', release);
+  win.webContents.ipc.on('playback:editing', (_event, value) => { editing = Boolean(value); update(); });
+  win.webContents.on('before-input-event', (event, input) => {
+    if (editing || input.type !== 'keyDown' || input.code !== 'Space' || !input.control || input.alt) return;
+    event.preventDefault();
+    if (!input.isAutoRepeat) restart();
+  });
 }
 
 function createWindow() {
@@ -357,6 +399,7 @@ function createWindow() {
   });
 
   mainWindow.removeMenu();
+  bindPlaybackShortcut(mainWindow);
   mainWindow.loadFile(path.join(__dirname, '..', 'src', 'index.html'));
   mainWindow.webContents.once('did-finish-load', async () => {
     if (mainWindow.isDestroyed()) return;
@@ -472,10 +515,11 @@ ipcMain.handle('board:export-share', async (_event, payload) => {
       try {
         const mediaStat = await stat(item.path);
         if (!mediaStat.isFile()) throw new Error('not a file');
-        const extension = path.extname(item.name || item.path).toLowerCase();
+        const sourcePath = item.type === 'video' ? await compatibilityVideo(item.path).catch(() => item.path) : item.path;
+        const extension = path.extname(sourcePath).toLowerCase();
         const assetDirectory = shareMode === 'editable' ? 'embedded' : 'media';
         sharedPath = `${assetDirectory}/${String(archivedAssets.size + 1).padStart(4, '0')}${extension}`;
-        archivedAssets.set(assetKey, { sourcePath: item.path, sharedPath });
+        archivedAssets.set(assetKey, { sourcePath, sharedPath });
       } catch {
         missingCount += 1;
         continue;
@@ -485,6 +529,8 @@ ipcMain.handle('board:export-share', async (_event, payload) => {
   }
 
   const viewerCss = await readFile(path.join(__dirname, 'share', 'viewer.css'), 'utf8');
+  const shareIcon = `data:image/svg+xml;base64,${(await readFile(path.join(__dirname, 'assets', 'IMB-icon.svg'))).toString('base64')}`;
+  const shareHtml = async (name) => (await readFile(path.join(__dirname, 'share', name), 'utf8')).replaceAll('IMB_SHARE_ICON_URL', shareIcon);
   const editorCss = shareMode === 'editable'
     ? (await readFile(path.join(__dirname, '..', 'src', 'styles.css'), 'utf8')).replace(/^@font-face\s*\{[\s\S]*?\}\s*/, '')
     : '';
@@ -494,13 +540,13 @@ ipcMain.handle('board:export-share', async (_event, payload) => {
     ? `@font-face{font-family:'MiSans';src:url(data:font/ttf;base64,${fontBase64}) format('truetype');font-weight:600;font-style:normal;font-display:swap;}\n${editorCss}`
     : '';
   const editableTemplates = shareMode === 'editable' ? {
-    editorHtml: await readFile(path.join(__dirname, 'share', 'editor.html'), 'utf8'),
+    editorHtml: await shareHtml('editor.html'),
     webApiJs: await readFile(path.join(__dirname, 'share', 'web-api.js'), 'utf8'),
     fflateJs: await readFile(path.join(__dirname, 'share', 'fflate.js'), 'utf8'),
     fflateLicense: await readFile(path.join(__dirname, 'share', 'fflate-LICENSE.txt'), 'utf8'),
     appJs: await readFile(path.join(__dirname, '..', 'src', 'app.js'), 'utf8'),
     stylesCss: finalEditorCss,
-    viewerHtml: await readFile(path.join(__dirname, 'share', 'viewer.html'), 'utf8'),
+    viewerHtml: await shareHtml('viewer.html'),
     viewerCss: finalViewerCss,
     viewerJs: await readFile(path.join(__dirname, 'share', 'viewer.js'), 'utf8')
   } : null;
@@ -515,6 +561,7 @@ ipcMain.handle('board:export-share', async (_event, payload) => {
       });
     }
   }
+  const readonlyHtml = shareMode === 'readonly' ? await shareHtml('viewer.html') : null;
   try {
     await new Promise((resolve, reject) => {
       const output = createWriteStream(targetPath);
@@ -525,6 +572,7 @@ ipcMain.handle('board:export-share', async (_event, payload) => {
       archive.pipe(output);
       if (shareMode === 'editable') {
         archive.append(editableTemplates.editorHtml, { name: '打开可编辑画板.html' });
+        archive.file(path.join(__dirname, '..', 'build', 'web-video.js'), { name: 'web-video.js' });
         archive.append(editableTemplates.webApiJs, { name: 'web-api.js' });
         archive.append(editableTemplates.fflateJs, { name: 'fflate.js' });
         archive.append(editableTemplates.fflateLicense, { name: 'fflate-LICENSE.txt' });
@@ -537,7 +585,7 @@ ipcMain.handle('board:export-share', async (_event, payload) => {
         for (const asset of editableEmbeddedAssets) archive.append(asset.source, { name: asset.scriptPath });
         archive.append(`window.IMB_EMBEDDED_MEDIA={};document.write(${JSON.stringify(editableEmbeddedAssets.map((asset) => `<script src="${asset.scriptPath}"></script>`).join(''))});`, { name: 'media-loader.js' });
       } else {
-        archive.file(path.join(__dirname, 'share', 'viewer.html'), { name: '打开画板.html' });
+        archive.append(readonlyHtml, { name: '打开画板.html' });
         archive.append(finalViewerCss, { name: 'viewer.css' });
         archive.file(path.join(__dirname, 'share', 'viewer.js'), { name: 'viewer.js' });
       }
@@ -581,6 +629,11 @@ ipcMain.handle('board:export-share', async (_event, payload) => {
 });
 
 ipcMain.handle('media:cache', async (_event, payload) => cacheMediaPaths(payload.storageId, payload.paths));
+ipcMain.handle('media:prepare-video', async (_event, source) => {
+  const root = path.resolve(workingStorageRoot()) + path.sep;
+  if (!path.resolve(source).toLowerCase().startsWith(root.toLowerCase())) throw new Error('无效的内部视频路径');
+  return compatibilityVideo(source);
+});
 ipcMain.handle('storage:cleanup', async (_event, storageId) => cleanupStorage(storageId));
 ipcMain.handle('storage:cleanup-all', async () => cleanupAllStorage());
 
@@ -603,6 +656,7 @@ ipcMain.handle('media:context-menu', async (_event, payload) => {
     const menu = Menu.buildFromTemplate([
       { label: `复制${selectedCount > 1 ? ` ${selectedCount} 个素材` : '素材'}  Ctrl+C`, click: () => { chosen = 'copy'; } },
       { type: 'separator' },
+      { label: '恢复默认尺寸和比例', enabled: payload?.canResetSize !== false, click: () => { chosen = 'reset-size'; } },
       { label: `保存${selectedCount > 1 ? ` ${selectedCount} 个素材` : '素材'}到…`, click: () => { chosen = 'save'; } },
       { label: `合并导出为图片…  Ctrl+Shift+E`, click: () => { chosen = 'export-image'; } }
     ]);

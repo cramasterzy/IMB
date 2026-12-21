@@ -7,7 +7,7 @@
     <meta name="description" content="IMB — Infinite Media Board 是支持图片、GIF、视频与文字的免费视觉参考软件，提供无限画布功能。A free PureRef alternative for motion references." />
     <meta name="keywords" content="无限画布,无限画板,参考图软件,PureRef,PureRef alternative,infinite canvas,infinite board,visual reference board,video moodboard,GIF board,IMB" />
     <meta name="robots" content="index,follow,max-image-preview:large" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; media-src 'self' data: blob:; img-src 'self' data: blob:; script-src 'self';" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; media-src 'self' data: blob:; img-src 'self' data: blob:; script-src 'self' 'wasm-unsafe-eval'; worker-src blob:;" />
     <title>IMB — Infinite Media Board | Video, GIF &amp; Visual Reference Workspace</title>
     <link rel="canonical" href="https://cramasterzy.github.io/IMB/web/" />
     <meta property="og:type" content="website" />
@@ -50,6 +50,6 @@
     </header>
     <footer id="statusbar"><span id="item-count">0 个项目</span><span id="status-text">浏览器本地自动保存</span><span></span></footer>
     <div id="toast"></div>
-    <script src="board-data.js"></script><script src="template-data.js"></script><script src="media-loader.js"></script><script src="fflate.js"></script><script src="web-api.js"></script><script src="app.js"></script><script src="register.js"></script>
+    <script src="board-data.js"></script><script src="template-data.js"></script><script src="media-loader.js"></script><script src="fflate.js"></script><script src="web-video.js"></script><script src="web-api.js"></script><script src="app.js"></script><script src="register.js"></script>
   </body>
 </html>

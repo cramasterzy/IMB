@@ -1,130 +1,44 @@
 param(
   [Parameter(Mandatory = $true)]
-  [string]$LatestExe,
-
-  [Parameter(Mandatory = $true)]
-  [string]$Version,
-
-  [switch]$WaitForExit
+  [string]$Version
 )
 
 $ErrorActionPreference = 'Stop'
-$resolvedExe = (Resolve-Path -LiteralPath $LatestExe -ErrorAction Stop).Path
-$latestDirectory = Split-Path -Parent $resolvedExe
-$projectDirectory = Split-Path -Parent $PSScriptRoot
-$currentDirectory = Join-Path $projectDirectory 'current\win-unpacked'
-$currentExe = Join-Path $currentDirectory 'IMB.exe'
-$legacyCurrentExe = Join-Path $currentDirectory 'Infinite Media Board.exe'
-
-function Get-RunningCurrentProcesses {
-  Get-CimInstance Win32_Process | Where-Object {
-    ($_.Name -eq 'IMB.exe' -and $_.ExecutablePath -eq $currentExe) -or
-    ($_.Name -eq 'Infinite Media Board.exe' -and $_.ExecutablePath -eq $legacyCurrentExe)
-  }
+$project = Split-Path -Parent $PSScriptRoot
+$installed = Join-Path $env:ProgramFiles 'IMB\IMB.exe'
+$desktop = [Environment]::GetFolderPath('Desktop')
+$programs = [Environment]::GetFolderPath('Programs')
+$delivery = Join-Path $project 'deliverables'
+if ((Get-Item -LiteralPath $installed).VersionInfo.ProductVersion -notin @($Version, "$Version.0")) {
+  throw "Install IMB $Version in Program Files before updating shortcuts."
 }
-
-$runningCurrentProcesses = @(Get-RunningCurrentProcesses)
-if ($runningCurrentProcesses.Count -gt 0 -and -not $WaitForExit) {
-  $arguments = @(
-    '-NoProfile',
-    '-ExecutionPolicy', 'Bypass',
-    '-File', ('"' + $PSCommandPath + '"'),
-    '-LatestExe', ('"' + $resolvedExe + '"'),
-    '-Version', ('"' + $Version + '"'),
-    '-WaitForExit'
-  )
-  $deferred = Start-Process -FilePath 'powershell.exe' -ArgumentList $arguments -WindowStyle Hidden -PassThru
-  [pscustomobject]@{
-    PublishedVersion = $Version
-    Status = 'DeferredUntilExit'
-    UpdaterPid = $deferred.Id
-    StableExecutable = $currentExe
-  }
-  return
+$expected = Join-Path $project 'release\win-unpacked\resources\app.asar'
+$actual = Join-Path (Split-Path -Parent $installed) 'resources\app.asar'
+if ((Get-FileHash -LiteralPath $expected).Hash -ne (Get-FileHash -LiteralPath $actual).Hash) {
+  throw 'Installed IMB differs from the current build.'
 }
-
-while (@(Get-RunningCurrentProcesses).Count -gt 0) {
-  Start-Sleep -Seconds 1
+$setup = Join-Path $delivery 'IMB Setup.exe'
+if ((Get-Item -LiteralPath $setup).VersionInfo.ProductVersion -notin @($Version, "$Version.0")) {
+  throw 'Run package:deliverables for the current version first.'
 }
-
-if (Test-Path -LiteralPath $currentDirectory) {
-  Remove-Item -LiteralPath $currentDirectory -Recurse -Force
-}
-New-Item -ItemType Directory -Path $currentDirectory -Force | Out-Null
-Copy-Item -Path (Join-Path $latestDirectory '*') -Destination $currentDirectory -Recurse -Force
-
-$startMenuDirectory = Join-Path ([Environment]::GetFolderPath('StartMenu')) 'Programs'
-New-Item -ItemType Directory -Path $startMenuDirectory -Force | Out-Null
-$startMenuShortcut = Join-Path $startMenuDirectory 'IMB.lnk'
-$legacyStartMenuShortcut = 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Infinite Media Board.lnk'
-
 $shell = New-Object -ComObject WScript.Shell
-if (Test-Path -LiteralPath $legacyStartMenuShortcut) {
-  $legacyShortcut = $shell.CreateShortcut($legacyStartMenuShortcut)
-  $legacyShortcut.TargetPath = $currentExe
-  $legacyShortcut.WorkingDirectory = $currentDirectory
-  $legacyShortcut.IconLocation = "$currentExe,0"
-  $legacyShortcut.Description = 'IMB — Infinite Media Board'
-  try {
-    $legacyShortcut.Save()
-  } catch {
-    $legacyAcl = Get-Acl -LiteralPath $legacyStartMenuShortcut
-    $legacyUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $legacyRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
-      $legacyUser,
-      [System.Security.AccessControl.FileSystemRights]::Modify,
-      [System.Security.AccessControl.AccessControlType]::Allow
-    )
-    $legacyAcl.SetAccessRule($legacyRule)
-    Set-Acl -LiteralPath $legacyStartMenuShortcut -AclObject $legacyAcl
-    $legacyShortcut.Save()
-  }
-}
-$existingTarget = if (Test-Path -LiteralPath $startMenuShortcut) {
-  $shell.CreateShortcut($startMenuShortcut).TargetPath
-} else { '' }
-
-if ($existingTarget -ne $currentExe) {
-  $shortcut = $shell.CreateShortcut($startMenuShortcut)
-  $shortcut.TargetPath = $currentExe
-  $shortcut.WorkingDirectory = $currentDirectory
-  $shortcut.IconLocation = "$currentExe,0"
-  $shortcut.Description = 'IMB — Infinite Media Board'
-  try {
-    $shortcut.Save()
-  } catch {
-    if (-not (Test-Path -LiteralPath $startMenuShortcut)) { throw }
-    $shortcutAcl = Get-Acl -LiteralPath $startMenuShortcut
-    $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $writeRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
-      $currentUser,
-      [System.Security.AccessControl.FileSystemRights]::Modify,
-      [System.Security.AccessControl.AccessControlType]::Allow
-    )
-    $shortcutAcl.SetAccessRule($writeRule)
-    Set-Acl -LiteralPath $startMenuShortcut -AclObject $shortcutAcl
+foreach ($dir in @($desktop, $programs)) {
+  $link = Join-Path $dir 'IMB.lnk'
+  $shortcut = $shell.CreateShortcut($link)
+  if ($shortcut.TargetPath -ne $installed -or $shortcut.IconLocation -ne "$installed,0") {
+    $shortcut.TargetPath = $installed
+    $shortcut.WorkingDirectory = Split-Path -Parent $installed
+    $shortcut.IconLocation = "$installed,0"
+    $shortcut.Description = 'IMB - Infinite Media Board'
     $shortcut.Save()
   }
+  if ($shell.CreateShortcut($link).TargetPath -ne $installed) { throw "Invalid shortcut: $link" }
 }
-
-$desktopDirectory = [Environment]::GetFolderPath('Desktop')
-$desktopShortcut = Join-Path $desktopDirectory 'IMB.lnk'
-$legacyDesktopShortcut = Join-Path $desktopDirectory 'Infinite Media Board.lnk'
-if (Test-Path -LiteralPath $legacyDesktopShortcut) {
-  Remove-Item -LiteralPath $legacyDesktopShortcut -Force
+foreach ($file in 'IMB Portable.zip','IMB Web.html') {
+  $source = Join-Path $delivery $file
+  $target = Join-Path $desktop $file
+  if ((Test-Path -LiteralPath $target) -and (Get-Item -LiteralPath $target).LinkType) { throw "Unexpected link: $target" }
+  Copy-Item -LiteralPath $source -Destination $target -Force
+  if ((Get-FileHash -LiteralPath $source).Hash -ne (Get-FileHash -LiteralPath $target).Hash) { throw "Copy failed: $target" }
 }
-$desktopLink = $shell.CreateShortcut($desktopShortcut)
-$desktopLink.TargetPath = $currentExe
-$desktopLink.WorkingDirectory = $currentDirectory
-$desktopLink.IconLocation = "$currentExe,0"
-$desktopLink.Description = 'IMB — Infinite Media Board'
-$desktopLink.Save()
-
-$saved = $shell.CreateShortcut($startMenuShortcut)
-[pscustomobject]@{
-  StartMenuShortcut = $startMenuShortcut
-  TargetPath = $saved.TargetPath
-  Description = $saved.Description
-  DesktopShortcut = $desktopShortcut
-  PublishedVersion = $Version
-}
+[pscustomobject]@{ InstalledVersion = $Version; TargetPath = $installed; Desktop = $desktop }

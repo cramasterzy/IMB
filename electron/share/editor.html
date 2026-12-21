@@ -3,14 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; media-src 'self' data: blob:; img-src 'self' data: blob:; script-src 'self';" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; media-src 'self' data: blob:; img-src 'self' data: blob:; script-src 'self' 'wasm-unsafe-eval'; worker-src blob:;" />
     <title>IMB 可编辑共享画板</title>
-    <link rel="icon" href="data:," />
+    <link rel="icon" type="image/svg+xml" href="IMB_SHARE_ICON_URL" />
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <nav id="tabbar" aria-label="画板标签页">
-      <div class="tab-app-mark" aria-hidden="true">IMB</div>
+      <div class="tab-app-mark" aria-hidden="true"><img src="IMB_SHARE_ICON_URL" alt="" /></div>
       <div id="tabs"></div>
       <button id="new-tab" title="新建画板 (Ctrl+T)" aria-label="新建画板">＋</button>
     </nav>
@@ -37,6 +37,6 @@
     </header>
     <footer id="statusbar"><span id="item-count">0 个项目</span><span id="status-text">就绪</span><span></span></footer>
     <div id="toast"></div>
-    <script src="board-data.js"></script><script src="template-data.js"></script><script src="media-loader.js"></script><script src="fflate.js"></script><script src="web-api.js"></script><script src="app.js"></script>
+    <script src="board-data.js"></script><script src="template-data.js"></script><script src="media-loader.js"></script><script src="fflate.js"></script><script src="web-video.js"></script><script src="web-api.js"></script><script src="app.js"></script>
   </body>
 </html>

@@ -30,12 +30,15 @@ PureRef remains a mature and powerful tool for still-image reference management,
 
 - Play multiple videos and GIFs simultaneously on the canvas.
 - Videos are muted by default. Hover a video to hear only that item.
-- Pause everything, resume all items from their current time, or restart all videos from the beginning.
+- The toolbar and Space control selected videos. Clear the selection to control all videos.
 - Double-click an individual video to toggle playback.
-- Hover a video and press the Left or Right arrow key to step one frame backward or forward.
-- Frame stepping preserves playback state: playing video continues, while paused video stays paused.
+- Step selected videos together with the arrow keys. With no selection, the keys act on the hovered video.
+- Frame stepping and rewinding preserve each video’s playback state.
+- Windows and web editions convert ProRes MOV locally. The initial conversion takes time. H.264 previews do not preserve transparency.
 
 ### Selection, transforms, and snapping
+
+- Right-click selected items to restore their display size and proportions at import.
 
 - Drag on empty canvas space for box selection; Shift/Ctrl-click adds or removes items from a selection.
 - Move or resize one item or a complete multi-selection using eight handles.
@@ -95,7 +98,9 @@ PureRef remains a mature and powerful tool for still-image reference management,
 | `Ctrl+T` / `Ctrl+W` | New / close board tab |
 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next / previous tab |
 | `F` | Fit all content |
-| `←` / `→` | Step the hovered video backward / forward one frame |
+| `Space` | Pause or resume |
+| `Ctrl+Space` / `Home` | Return to the start and preserve playback state |
+| `←` / `→` | Step selected or hovered videos one frame backward / forward |
 | `Alt+drag` | Duplicate an item or multi-selection |
 
 ## Development and build
@@ -107,13 +112,13 @@ npm install
 npm start
 ```
 
-Build the Windows installer:
+Prepare FFmpeg as described in the [project README](../README.md) before building the Windows installer.
 
 ```powershell
 npm run dist
 ```
 
-Build artifacts are written to the `release` directory. The project uses Electron 44 and the current application version is v0.19.0.
+Build artifacts are written to the `release` directory. The project uses Electron 44 and the current application version is v0.20.0.
 
 ## Performance note
 

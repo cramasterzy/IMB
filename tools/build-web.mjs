@@ -1,3 +1,4 @@
+import './build-web-video.mjs';
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,17 +26,20 @@ await copyFile(path.join(root, 'assets', 'brand', 'IMB-icon.svg'), path.join(out
 await copyFile(path.join(root, 'build', 'icon-192.png'), path.join(out, 'icon-192.png'));
 await copyFile(path.join(root, 'build', 'icon-512.png'), path.join(out, 'icon-512.png'));
 
+await copyFile(path.join(root, 'build', 'web-video.js'), path.join(out, 'web-video.js'));
 const styles = (await read('src/styles.css')).replace('../electron/assets/MiSans-Demibold.ttf', './MiSans-Demibold.ttf');
 await writeFile(path.join(out, 'styles.css'), styles);
 
+const shareIcon = dataUrl('image/svg+xml', await readFile(path.join(root, 'assets', 'brand', 'IMB-icon.svg')));
+const shareHtml = async (file) => (await read(file)).replaceAll('IMB_SHARE_ICON_URL', shareIcon);
 const templates = {
-  editorHtml: await read('electron/share/editor.html'),
+  editorHtml: await shareHtml('electron/share/editor.html'),
   stylesCss: styles,
   appJs: await read('src/app.js'),
   webApiJs: await read('electron/share/web-api.js'),
   fflateJs: await read('electron/share/fflate.js'),
   fflateLicense: await read('electron/share/fflate-LICENSE.txt'),
-  viewerHtml: await read('electron/share/viewer.html'),
+  viewerHtml: await shareHtml('electron/share/viewer.html'),
   viewerCss: await read('electron/share/viewer.css'),
   viewerJs: await read('electron/share/viewer.js')
 };
@@ -51,11 +55,16 @@ const standaloneStyles = styles.replace(
   /url\((?:'|\")?\.\/MiSans-Demibold\.ttf(?:'|\")?\)/g,
   `url("${dataUrl('font/ttf', font)}")`
 );
+// Local test editions start empty on first launch. Reloads of this version
+// keep their own autosave. Hosted boards and exported shares keep their IDs.
+const { version } = JSON.parse(await read('package.json'));
 const standaloneScripts = [
   await read('web/board-data.js'),
+  `window.SHARED_BOARD.shareId = ${JSON.stringify('imb-standalone-' + version)};`,
   `window.IMB_SHARE_TEMPLATES=${JSON.stringify(templates)};`,
   await read('web/media-loader.js'),
   await read('electron/share/fflate.js'),
+  await read('build/web-video.js'),
   await read('electron/share/web-api.js'),
   await read('src/app.js')
 ].map(escapeInlineScript).join('\n');
@@ -67,7 +76,7 @@ standaloneHtml = standaloneHtml
   .replace(/\s*<link rel="manifest" href="manifest\.webmanifest" \/>/, '')
   .replace('<link rel="stylesheet" href="styles.css" />', `<style>${standaloneStyles}</style>`)
   .replaceAll('src="imb-icon.svg"', `src="${logoUrl}"`)
-  .replace(/\s*<script src="board-data\.js"><\/script><script src="template-data\.js"><\/script><script src="media-loader\.js"><\/script><script src="fflate\.js"><\/script><script src="web-api\.js"><\/script><script src="app\.js"><\/script><script src="register\.js"><\/script>/,
+  .replace(/\s*<script src="board-data\.js"><\/script><script src="template-data\.js"><\/script><script src="media-loader\.js"><\/script><script src="fflate\.js"><\/script><script src="web-video\.js"><\/script><script src="web-api\.js"><\/script><script src="app\.js"><\/script><script src="register\.js"><\/script>/,
     () => `\n    <script>${standaloneScripts}</script>`);
 await writeFile(path.join(deliverables, 'IMB Web.html'), standaloneHtml);
 

@@ -1,6 +1,6 @@
 {
   "name": "infinite-media-board",
-  "version": "0.19.0",
+  "version": "0.20.0",
   "description": "IMB — Infinite Media Board, a PureRef-style visual workspace for real-time video, GIF, images and text.",
   "main": "electron/main.js",
   "author": "CramasterZY",
@@ -9,11 +9,14 @@
     "start": "electron .",
     "build:brand": "node tools/render-brand.mjs",
     "build:web": "node tools/build-web.mjs",
+    "predist": "node tools/build-web-video.mjs",
+    "prepack": "node tools/build-web-video.mjs",
     "package:deliverables": "node tools/package-deliverables.mjs",
     "dist": "electron-builder --win nsis",
     "pack": "electron-builder --dir"
   },
   "devDependencies": {
+    "@ffmpeg/core": "0.12.10",
     "electron": "44.0.0",
     "electron-builder": "26.15.3",
     "sharp": "^0.34.4"
@@ -32,13 +35,21 @@
     ],
     "files": [
       "electron/**/*",
+      "!electron/tray.ico",
       "src/**/*",
       "build/icon.png",
+      "build/web-video.js",
       "package.json"
     ],
     "directories": {
       "output": "release"
     },
+    "extraResources": [
+      {
+        "from": "build/video-tools",
+        "to": "video-tools"
+      }
+    ],
     "win": {
       "icon": "build/icon.ico",
       "target": [

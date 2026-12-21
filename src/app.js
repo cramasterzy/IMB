@@ -71,9 +71,10 @@ function trackVideoFrameRate(video) {
   video._frameDuration = 1 / 30;
   if (typeof video.requestVideoFrameCallback !== 'function') return;
   let previousMediaTime = null;
+  video.addEventListener('seeking', () => { previousMediaTime = null; });
   const samples = [];
   const observe = (_now, metadata) => {
-    if (previousMediaTime !== null) {
+    if (!video.paused && !video.seeking && previousMediaTime !== null) {
       const delta = metadata.mediaTime - previousMediaTime;
       if (delta > 1 / 240 && delta < .2) {
         samples.push(delta);
@@ -82,33 +83,48 @@ function trackVideoFrameRate(video) {
         video._frameDuration = normalizedFrameDuration(sorted[Math.floor(sorted.length / 2)]);
       }
     }
-    previousMediaTime = metadata.mediaTime;
+    previousMediaTime = video.paused || video.seeking ? null : metadata.mediaTime;
     video.requestVideoFrameCallback(observe);
   };
   video.requestVideoFrameCallback(observe);
 }
 
-function stepHoveredVideo(direction) {
-  if (!hoveredVideo?.video || !hoveredVideo.video.isConnected) {
-    hoveredVideo = null;
-    return false;
-  }
-  const { video, node } = hoveredVideo;
-  const frameDuration = video._frameDuration || 1 / 30;
-  const wasPaused = video.paused || Boolean(node._hoverStartedPlayback) || Boolean(node._frameStepPauseLock);
+// Seeking must not turn a temporary hover preview into permanent playback.
+function seekVideo(video, direction) {
+  const node = video.closest('.media-item');
+  const item = getItem(node.dataset.id);
+  const paused = video.paused || node._hoverStartedPlayback || node._frameStepPauseLock;
   node._hoverStartedPlayback = false;
-  node._frameStepPauseLock = wasPaused;
-  const maximum = Number.isFinite(video.duration) ? Math.max(0, video.duration - frameDuration / 2) : Number.MAX_SAFE_INTEGER;
-  video.currentTime = Math.max(0, Math.min(maximum, video.currentTime + direction * frameDuration));
-  if (wasPaused) {
+  if (paused) {
+    node._frameStepPauseLock = true;
+    video.autoplay = false;
     video.pause();
     node.classList.add('playback-paused');
-  } else {
-    node.classList.remove('playback-paused');
-    video.play().catch(() => {});
   }
-  const frameRate = Math.round((1 / frameDuration) * 100) / 100;
-  updateStatus(`${direction < 0 ? '上一帧' : '下一帧'} · ${video.currentTime.toFixed(3)} 秒 · ${frameRate} fps · ${wasPaused ? '暂停' : '播放中'}`);
+  const frame = video._frameDuration || 1 / 30;
+  const end = Number.isFinite(video.duration) ? Math.max(0, video.duration - frame / 2) : Infinity;
+  video.currentTime = direction ? Math.max(0, Math.min(end, video.currentTime + direction * frame)) : 0;
+  if (paused && item.playbackPaused !== true) {
+    item.playbackPaused = true;
+    return true;
+  }
+  return false;
+}
+
+function seekVideos(videos, direction = 0) {
+  let changed = false;
+  for (const video of videos) {
+    if (seekVideo(video, direction)) changed = true;
+  }
+  if (changed) setDirty();
+}
+
+function stepVideos(direction) {
+  const videos = state.selectedIds.length ? playbackTargets().videos :
+    (hoveredVideo?.video?.isConnected ? [hoveredVideo.video] : []);
+  if (!videos.length) return false;
+  seekVideos(videos, direction);
+  updateStatus(`${direction < 0 ? '上一帧' : '下一帧'} · ${videos.length} 个视频`);
   return true;
 }
 
@@ -303,7 +319,6 @@ function applyBoardSession(session) {
   setSelection(state.selectedIds);
   if (!state.history.length) resetHistory();
   updateCamera();
-  document.querySelector('#play-all').textContent = '暂停全部';
   updateAudioMuteButton();
   updateStatus();
   document.title = '\u200B';
@@ -441,6 +456,7 @@ function setSelection(itemIds) {
     node.classList.toggle('selected', selectedSet.has(node.dataset.id));
   });
   updateSelectionOutline();
+  updatePlaybackButtons();
   return changed;
 }
 
@@ -875,17 +891,30 @@ function createMediaNode(item) {
     media.style.color = item.color || '#f4f5f7';
   } else {
     media = document.createElement(item.type === 'video' ? 'video' : 'img');
-    media.src = window.boardAPI.fileURL(item.path);
+    if (item.type === 'video' && ext(item.path) === 'mov' && window.boardAPI.prepareVideo) {
+      updateStatus(`正在准备兼容播放：${item.name}`);
+      window.boardAPI.prepareVideo(item.path).then((playbackPath) => {
+        if (node.isConnected) media.src = window.boardAPI.fileURL(playbackPath);
+      }).catch((error) => {
+        if (node.isConnected) {
+          node.classList.add('missing');
+          node.title = error.message;
+          media.src = window.boardAPI.fileURL(item.path);
+          toast(`MOV 兼容转换失败：${item.name}`);
+        }
+      });
+    } else media.src = window.boardAPI.fileURL(item.path);
     media.draggable = false;
 
     if (item.type === 'video') {
       media.loop = true;
       media.muted = item.muted ?? true;
-      media.autoplay = true;
+      media.autoplay = !(item.playbackPaused ?? state.allPaused);
+      node._frameStepPauseLock = item.playbackPaused === true;
       media.playsInline = true;
       media.preload = 'auto';
       media.addEventListener('canplay', () => {
-        if (!state.allPaused && !node._frameStepPauseLock) media.play().catch(() => {});
+        if (!(item.playbackPaused ?? state.allPaused) && !node._frameStepPauseLock) media.play().catch(() => {});
       });
       trackVideoFrameRate(media);
       media.addEventListener('play', () => node.classList.remove('playback-paused'));
@@ -894,6 +923,11 @@ function createMediaNode(item) {
 
     media.addEventListener('error', () => {
       node.classList.add('missing');
+      if (item.type === 'video') {
+        node.title ||= '视频无法解码';
+        label.textContent = `无法播放 · ${item.name}`;
+        label.style.opacity = '1';
+      }
       updateStatus(`无法读取：${item.name}`);
     });
   }
@@ -913,7 +947,7 @@ function createMediaNode(item) {
         activeNode.classList.remove('audio-active');
       });
       document.querySelectorAll('video').forEach((video) => { video.muted = true; });
-      node._hoverStartedPlayback = state.allPaused && media.paused && !node._frameStepPauseLock;
+      node._hoverStartedPlayback = state.allPaused && item.playbackPaused == null && media.paused && !node._frameStepPauseLock;
       if (node._hoverStartedPlayback) media.play().catch(() => {});
       if (state.audioMuted) return;
       media.muted = false;
@@ -923,7 +957,7 @@ function createMediaNode(item) {
     node.addEventListener('pointerleave', () => {
       if (hoveredVideo?.video === media) hoveredVideo = null;
       media.muted = true;
-      if (state.allPaused) media.pause();
+      if (node._hoverStartedPlayback) media.pause();
       node._hoverStartedPlayback = false;
       node.classList.remove('audio-active');
       badge.textContent = 'VIDEO';
@@ -947,14 +981,19 @@ function createMediaNode(item) {
       beginTextEditing(item, node, media);
     } else if (media instanceof HTMLVideoElement) {
       if (media.paused) {
+        item.playbackPaused = false;
+        media.autoplay = true;
         node._frameStepPauseLock = false;
         node._hoverStartedPlayback = false;
         media.play().catch(() => {});
       } else {
+        item.playbackPaused = true;
+        media.autoplay = false;
         node._frameStepPauseLock = true;
         node._hoverStartedPlayback = false;
         media.pause();
       }
+      setDirty();
     }
   });
   world.append(node);
@@ -979,14 +1018,24 @@ function addTextBox(initialText = '输入文本') {
   updateStatus('已创建 MiSans 文本框');
 }
 
-function naturalSize(path, type) {
+function defaultMediaSize(width, height) {
+  const scale = Math.min(1, 520 / Math.max(width || 400, height || 300));
+  return {
+    width: Math.max(120, (width || 400) * scale),
+    height: Math.max(80, (height || 300) * scale)
+  };
+}
+
+async function naturalSize(path, type) {
+  if (type === 'video' && ext(path) === 'mov' && window.boardAPI.prepareVideo) {
+    path = await window.boardAPI.prepareVideo(path).catch(() => path);
+  }
   return new Promise((resolve) => {
     const media = document.createElement(type === 'video' ? 'video' : 'img');
     const done = () => {
       const width = type === 'video' ? media.videoWidth : media.naturalWidth;
       const height = type === 'video' ? media.videoHeight : media.naturalHeight;
-      const scale = Math.min(1, 520 / Math.max(width || 400, height || 300));
-      resolve({ width: Math.max(120, (width || 400) * scale), height: Math.max(80, (height || 300) * scale) });
+      resolve(defaultMediaSize(width, height));
       media.src = '';
     };
     media.addEventListener(type === 'video' ? 'loadedmetadata' : 'load', done, { once: true });
@@ -1002,6 +1051,7 @@ async function addPaths(paths, anchor) {
     return;
   }
 
+  const importTab = activeTabId;
   let cached;
   try {
     cached = await window.boardAPI.cacheMedia({ storageId: state.storageId, paths: accepted });
@@ -1015,6 +1065,10 @@ async function addPaths(paths, anchor) {
   for (const cachedMedia of cached) {
     const type = mediaType(cachedMedia.name || cachedMedia.path);
     const size = await naturalSize(cachedMedia.path, type);
+    if (activeTabId !== importTab) {
+      toast('画板已切换，已停止本次导入');
+      return;
+    }
     const item = {
       id: id(), type, path: cachedMedia.path, assetId: cachedMedia.assetId, name: cachedMedia.name,
       x: anchor.x + offsetX, y: anchor.y + offsetY,
@@ -1024,10 +1078,10 @@ async function addPaths(paths, anchor) {
     state.items.push(item);
     createMediaNode(item);
     select(item.id);
+    setDirty();
     offsetX += 34;
     offsetY += 34;
   }
-  setDirty();
   commitHistory();
   updateStatus(`已添加 ${accepted.length} 个媒体`);
 }
@@ -1299,13 +1353,42 @@ viewport.addEventListener('contextmenu', async (event) => {
   const sources = getSelectedItems();
   const action = await window.boardAPI.showMediaContextMenu({
     selectedCount: sources.length,
+    canResetSize: sources.some(item => item.type !== 'text'),
     x: event.clientX,
     y: event.clientY
   });
   if (action === 'copy') copySelected();
   if (action === 'save') saveSelectedMedia(sources);
   if (action === 'export-image') exportSelectedAsImage(sources);
+  if (action === 'reset-size') resetOriginalSize(sources);
 });
+
+function resetOriginalSize(sources) {
+  let changed = 0;
+  let unavailable = 0;
+  for (const item of sources) {
+    if (item.type === 'text') continue;
+    const node = world.querySelector(`[data-id="${CSS.escape(item.id)}"]`);
+    const media = node?.querySelector('img, video');
+    const sourceWidth = media instanceof HTMLVideoElement ? media.videoWidth : media?.naturalWidth;
+    const sourceHeight = media instanceof HTMLVideoElement ? media.videoHeight : media?.naturalHeight;
+    if (!sourceWidth || !sourceHeight) { unavailable++; continue; }
+    const { width, height } = defaultMediaSize(sourceWidth, sourceHeight);
+    if (item.width === width && item.height === height) continue;
+    item.x += (item.width - width) / 2;
+    item.y += (item.height - height) / 2;
+    item.width = width;
+    item.height = height;
+    applyItem(node, item);
+    changed++;
+  }
+  if (changed) {
+    updateSelectionOutline();
+    setDirty();
+    commitHistory();
+  }
+  toast(`已恢复 ${changed} 个素材的默认尺寸和比例${unavailable ? `，${unavailable} 个素材尚未加载` : ''}`);
+}
 
 function deleteSelected() {
   if (!state.selectedIds.length) return;
@@ -1851,31 +1934,59 @@ async function openBoard() {
   await loadBoardResult(await window.boardAPI.open());
 }
 
-function pauseAllPlayback() {
-  state.allPaused = true;
-  document.querySelectorAll('video').forEach((video) => {
-    video.pause();
-  });
-  setDirty();
-  toast('已暂停所有视频');
+function playbackTargets() {
+  const videos = [...world.querySelectorAll('video')];
+  const selected = new Set(state.selectedIds);
+  if (!selected.size) return { videos, scoped: false };
+  return { videos: videos.filter(video => selected.has(video.closest('.media-item').dataset.id)), scoped: true };
 }
 
-function resumeAllPlayback() {
-  const videos = [...document.querySelectorAll('video')];
+function updatePlaybackButtons() {
+  const scoped = state.selectedIds.length > 0;
+  const scope = scoped ? '选中的视频' : '所有视频';
+  const pause = document.querySelector('#play-all');
+  const resume = document.querySelector('#resume-all');
+  const restart = document.querySelector('#restart-all');
+  pause.textContent = scoped ? '暂停选中' : '暂停全部';
+  resume.textContent = scoped ? '继续选中' : '继续播放';
+  restart.textContent = scoped ? '选中从头播放' : '从头播放';
+  pause.title = `暂停${scope}（空格切换播放 / 暂停）`;
+  resume.title = `继续播放${scope}（空格切换播放 / 暂停）`;
+  restart.title = `${scope}回到开头，保留播放状态（Ctrl + 空格 / Home）`;
+}
+
+function controlPlayback(action) {
+  const { videos, scoped } = playbackTargets();
   if (!videos.length) {
-    toast('画板中没有视频');
+    toast(scoped ? '选中的素材中没有视频' : '画板中没有视频');
     return;
   }
-  state.allPaused = false;
+  if (action === 'restart') {
+    seekVideos(videos);
+    toast(`已将 ${videos.length} 个视频定位到开头`);
+    return;
+  }
+  if (action === 'toggle') action = videos.some(video => !video.paused && !video.closest('.media-item')._hoverStartedPlayback) ? 'pause' : 'resume';
+  const shouldPause = action === 'pause';
+  if (!scoped) state.allPaused = shouldPause;
   videos.forEach((video) => {
     const node = video.closest('.media-item');
-    node._frameStepPauseLock = false;
+    const item = getItem(node.dataset.id);
+    if (scoped) item.playbackPaused = shouldPause;
+    else delete item.playbackPaused;
+    node._frameStepPauseLock = scoped && shouldPause;
     node._hoverStartedPlayback = false;
-    video.play().catch(() => {});
+    video.autoplay = !shouldPause;
+    if (shouldPause) video.pause();
+    else video.play().catch(() => {});
   });
   setDirty();
-  toast(`已从当前位置继续播放 ${videos.length} 个视频`);
+  const label = { pause: '已暂停', resume: '已继续播放' }[action];
+  toast(`${label} ${videos.length} 个${scoped ? '选中' : ''}视频`);
 }
+
+function pauseAllPlayback() { controlPlayback('pause'); }
+function resumeAllPlayback() { controlPlayback('resume'); }
 
 function muteAllVideos() {
   document.querySelectorAll('video').forEach((video) => { video.muted = true; });
@@ -1901,21 +2012,7 @@ function toggleAudioMute() {
 }
 
 function restartAllPlayback() {
-  const videos = [...document.querySelectorAll('video')];
-  if (!videos.length) {
-    toast('画板中没有视频');
-    return;
-  }
-  state.allPaused = false;
-  videos.forEach((video) => {
-    const node = video.closest('.media-item');
-    node._frameStepPauseLock = false;
-    node._hoverStartedPlayback = false;
-    video.currentTime = 0;
-    video.play().catch(() => {});
-  });
-  document.querySelector('#play-all').textContent = '暂停全部';
-  toast(`已从头播放 ${videos.length} 个视频`);
+  controlPlayback('restart');
 }
 
 async function pickMedia() {
@@ -2103,6 +2200,21 @@ window.addEventListener('drop', async (event) => {
   if (mediaPaths.length) addPaths(mediaPaths, screenToWorld(event.clientX, event.clientY));
 });
 
+function editingText(target) {
+  return target?.isContentEditable || target?.closest?.('input, textarea, select');
+}
+
+function restartFromKeyboard() {
+  if (!editingText(document.activeElement)) controlPlayback('restart');
+}
+
+window.boardAPI.onRestartPlayback?.(restartFromKeyboard);
+if (window.boardAPI.setEditingText) {
+  const syncEditing = () => window.boardAPI.setEditingText(Boolean(editingText(document.activeElement)));
+  document.addEventListener('focusin', syncEditing);
+  document.addEventListener('focusout', () => queueMicrotask(syncEditing));
+}
+
 window.addEventListener('keydown', (event) => {
   if (event.target.closest?.('.text-content[contenteditable="plaintext-only"]')) {
     if (event.key === 'Escape' || ((event.ctrlKey || event.metaKey) && event.key === 'Enter')) {
@@ -2111,12 +2223,23 @@ window.addEventListener('keydown', (event) => {
     }
     return;
   }
-  if (!event.target.isContentEditable && !event.ctrlKey && !event.metaKey && !event.altKey &&
-      (event.key === 'ArrowLeft' || event.key === 'ArrowRight') && stepHoveredVideo(event.key === 'ArrowLeft' ? -1 : 1)) {
+  if (editingText(event.target) || event.isComposing) return;
+  if (event.key === 'Home' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    event.preventDefault();
+    if (!event.repeat) restartFromKeyboard();
+    return;
+  }
+  if (!event.ctrlKey && !event.metaKey && !event.altKey &&
+      (event.key === 'ArrowLeft' || event.key === 'ArrowRight') && stepVideos(event.key === 'ArrowLeft' ? -1 : 1)) {
     event.preventDefault();
     return;
   }
   const ctrl = event.ctrlKey || event.metaKey;
+  if ((event.code === 'Space' || event.key === ' ') && !event.altKey) {
+    event.preventDefault();
+    if (!event.repeat) controlPlayback(ctrl ? 'restart' : 'toggle');
+    return;
+  }
   const bracketLeft = event.code === 'BracketLeft' || event.key === '[' || event.key === '{';
   const bracketRight = event.code === 'BracketRight' || event.key === ']' || event.key === '}';
   if (ctrl && event.key === 'Tab') { event.preventDefault(); cycleTab(event.shiftKey ? -1 : 1); }
@@ -2155,6 +2278,7 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) muteAllVideos();
 });
 updateCamera();
+updatePlaybackButtons();
 updateStatus();
 setDirty(false);
 resetHistory();

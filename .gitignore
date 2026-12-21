@@ -29,3 +29,5 @@ Desktop.ini
 .playwright-cli/
 output/
 deliverables/
+build/video-tools/
+build/web-video.js

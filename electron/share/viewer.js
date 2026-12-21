@@ -10,7 +10,7 @@ const ZOOM_STEP = 0.05;
 const camera = { x: innerWidth / 2, y: innerHeight / 2, zoom: 1 };
 const pointers = new Map();
 let gesture = null;
-let paused = false;
+let paused = Boolean(board.allPaused);
 let forcedMute = Boolean(board.audioMuted);
 let suppressClickUntil = 0;
 let lastMediaTap = null;
@@ -105,6 +105,8 @@ function setVideoPlayback(video, node, shouldPause) {
 
 function toggleVideoPlayback(video, node) {
   const shouldPause = !video.paused;
+  node._individualPlaybackPaused = shouldPause;
+  video.autoplay = !shouldPause;
   node._frameStepPauseLock = shouldPause;
   node._hoverStartedPlayback = false;
   setVideoPlayback(video, node, shouldPause);
@@ -122,9 +124,10 @@ function trackVideoFrameRate(video) {
   video._frameDuration = 1 / 30;
   if (typeof video.requestVideoFrameCallback !== 'function') return;
   let previousMediaTime = null;
+  video.addEventListener('seeking', () => { previousMediaTime = null; });
   const samples = [];
   const observe = (_now, metadata) => {
-    if (previousMediaTime !== null) {
+    if (!video.paused && !video.seeking && previousMediaTime !== null) {
       const delta = metadata.mediaTime - previousMediaTime;
       if (delta > 1 / 240 && delta < .2) {
         samples.push(delta);
@@ -133,21 +136,24 @@ function trackVideoFrameRate(video) {
         video._frameDuration = normalizedFrameDuration(sorted[Math.floor(sorted.length / 2)]);
       }
     }
-    previousMediaTime = metadata.mediaTime;
+    previousMediaTime = video.paused || video.seeking ? null : metadata.mediaTime;
     video.requestVideoFrameCallback(observe);
   };
   video.requestVideoFrameCallback(observe);
 }
 
-function stepHoveredVideo(direction) {
-  if (!hoveredVideo?.video) return false;
-  const { video, node } = hoveredVideo;
+function seekVideo(video, direction) {
+  const node = video.closest('.media-item');
   const frameDuration = video._frameDuration || 1 / 30;
   const wasPaused = video.paused || Boolean(node._hoverStartedPlayback) || Boolean(node._frameStepPauseLock);
   node._hoverStartedPlayback = false;
   node._frameStepPauseLock = wasPaused;
+  if (wasPaused) {
+    node._individualPlaybackPaused = true;
+    video.autoplay = false;
+  }
   const maximum = Number.isFinite(video.duration) ? Math.max(0, video.duration - frameDuration / 2) : Number.MAX_SAFE_INTEGER;
-  video.currentTime = Math.max(0, Math.min(maximum, video.currentTime + direction * frameDuration));
+  video.currentTime = direction ? Math.max(0, Math.min(maximum, video.currentTime + direction * frameDuration)) : 0;
   if (wasPaused) {
     video.pause();
     node.classList.add('playback-paused');
@@ -180,16 +186,18 @@ for (const item of board.items || []) {
   if (item.type === 'video') {
     media.loop = true;
     media.muted = true;
-    media.autoplay = true;
+    node._individualPlaybackPaused = item.playbackPaused;
+    node._frameStepPauseLock = item.playbackPaused === true;
+    media.autoplay = !(item.playbackPaused ?? paused);
     media.playsInline = true;
     media.preload = 'metadata';
     trackVideoFrameRate(media);
-    media.addEventListener('canplay', () => { if (!paused && !node._frameStepPauseLock) media.play().catch(() => {}); });
+    media.addEventListener('canplay', () => { if (!(node._individualPlaybackPaused ?? paused) && !node._frameStepPauseLock) media.play().catch(() => {}); });
     node.addEventListener('mouseenter', (event) => {
       if (event.pointerType === 'touch') return;
       hoveredVideo = { video: media, node };
       videos().forEach((entry) => muteVideo(entry));
-      node._hoverStartedPlayback = paused && media.paused && !node._frameStepPauseLock;
+      node._hoverStartedPlayback = paused && node._individualPlaybackPaused == null && media.paused && !node._frameStepPauseLock;
       if (node._hoverStartedPlayback) media.play().catch(() => {});
       if (!forcedMute) {
         media.muted = false;
@@ -200,7 +208,7 @@ for (const item of board.items || []) {
       if (event.pointerType === 'touch') return;
       if (hoveredVideo?.video === media) hoveredVideo = null;
       muteVideo(media, node);
-      if (paused) media.pause();
+      if (node._hoverStartedPlayback) media.pause();
       node._hoverStartedPlayback = false;
     });
     node.addEventListener('dblclick', () => {
@@ -342,33 +350,25 @@ viewport.addEventListener('wheel', (event) => {
 }, { passive: false });
 
 document.querySelector('#fit').addEventListener('click', fitAll);
-document.querySelector('#restart').addEventListener('click', () => {
-  paused = false;
+function controlPlayback(action) {
+  if (action === 'restart') {
+    videos().forEach(video => seekVideo(video, 0));
+    return;
+  }
+  if (action === 'toggle') action = videos().some(video => !video.paused && !video.closest('.media-item')._hoverStartedPlayback) ? 'pause' : 'resume';
+  paused = action === 'pause';
   videos().forEach((video) => {
     const node = video.closest('.media-item');
+    delete node._individualPlaybackPaused;
     node._frameStepPauseLock = false;
     node._hoverStartedPlayback = false;
-    video.currentTime = 0;
-    setVideoPlayback(video, node, false);
+    video.autoplay = !paused;
+    setVideoPlayback(video, node, paused);
   });
-  playButton.textContent = '暂停全部';
-});
-playButton.addEventListener('click', () => {
-  paused = true;
-  videos().forEach((video) => {
-    const node = video.closest('.media-item');
-    setVideoPlayback(video, node, true);
-  });
-});
-resumeButton.addEventListener('click', () => {
-  paused = false;
-  videos().forEach((video) => {
-    const node = video.closest('.media-item');
-    node._frameStepPauseLock = false;
-    node._hoverStartedPlayback = false;
-    setVideoPlayback(video, node, false);
-  });
-});
+}
+document.querySelector('#restart').addEventListener('click', () => controlPlayback('restart'));
+playButton.addEventListener('click', () => controlPlayback('pause'));
+resumeButton.addEventListener('click', () => controlPlayback('resume'));
 function updateMuteButton() {
   muteButton.classList.toggle('active', forcedMute);
   muteButton.setAttribute('aria-pressed', String(forcedMute));
@@ -379,8 +379,19 @@ muteButton.addEventListener('click', () => {
   updateMuteButton();
 });
 addEventListener('keydown', (event) => {
+  if (event.isComposing || event.target.isContentEditable || event.target.closest?.('input, textarea, select')) return;
+  if (event.key === 'Home' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    event.preventDefault();
+    if (!event.repeat) controlPlayback('restart');
+    return;
+  }
+  if ((event.code === 'Space' || event.key === ' ') && !event.altKey) {
+    event.preventDefault();
+    if (!event.repeat) controlPlayback(event.ctrlKey || event.metaKey ? 'restart' : 'toggle');
+    return;
+  }
   if (event.target.isContentEditable || event.ctrlKey || event.metaKey || event.altKey) return;
-  if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && stepHoveredVideo(event.key === 'ArrowLeft' ? -1 : 1)) {
+  if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && hoveredVideo?.video && seekVideo(hoveredVideo.video, event.key === 'ArrowLeft' ? -1 : 1)) {
     event.preventDefault();
   }
 });
